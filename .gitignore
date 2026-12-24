@@ -6,3 +6,6 @@ firmware/esp32/sdkconfig.old
 __pycache__/
 *.pyc
 .venv/
+.vscode/
+*.swp
+.DS_Store

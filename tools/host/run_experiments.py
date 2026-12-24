@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Run HIL experiments (open-loop, closed-loop, load disturbance, logic trace) and plot results."""
 import csv
+import glob
 import os
+import shutil
 import struct
 import subprocess
 import time
@@ -9,10 +11,11 @@ import numpy as np
 import matplotlib.pyplot as plt
 import serial
 
-PORT = "/dev/ttyUSB0"
+PORT = os.environ.get("HIL_PORT", "/dev/ttyUSB0")
 BAUD = 115200
 ELF  = "firmware/stm32/build/stm32_hil.elf"
-CLI  = "/opt/st/stm32cubeide_2.2.0/plugins/com.st.stm32cube.ide.mcu.externaltools.cubeprogrammer.linux64_2.2.500.202603051304/tools/bin/STM32_Programmer_CLI"
+_cli_candidates = glob.glob("/opt/st/stm32cubeide*/plugins/*cubeprogrammer*/tools/bin/STM32_Programmer_CLI")
+CLI  = os.environ.get("STM32_PROGRAMMER_CLI") or shutil.which("STM32_Programmer_CLI") or (_cli_candidates[0] if _cli_candidates else "STM32_Programmer_CLI")
 DATA = "data"
 os.makedirs(DATA, exist_ok=True)
 
