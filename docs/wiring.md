@@ -12,15 +12,14 @@ All inter-board signals are **3.3 V CMOS** with a **common ground**. Do not conn
 
 > **Setpoint injection:** Host writes target RPM / operating mode directly to STM32 RAM over ST-Link SWD (XCP-style live calibration, non-intrusive), keeping the physical closed loop strictly on the 3 hardware wires above. ESP32 handles load disturbance injection and CSV telemetry over `/dev/ttyUSB0`.
 
-## Logic Analyzer Connections (Optional Timing & Verification)
+## Logic Analyzer Connections (2 MHz Verification)
 
 | Channel | Probe Point | What It Measures |
 | :--- | :--- | :--- |
 | `GND` | Any `GND` | Common ground |
-| `CH0` | `PA8` / `GPIO25` | 2 kHz PWM frequency & duty |
-| `CH1` | `GPIO26` / `PA0` | Speed pulse frequency |
-| `CH2` | STM32 `PB0` | 10 ms PI loop period & ISR execution time |
-| `CH3` | ESP32 `GPIO27` | 1 ms plant update period & step time |
+| `CH1` (`D0`) | `PA8` / `GPIO25` | 2 kHz PWM frequency & duty |
+| `CH2` (`D1`) | `GPIO26` / `PB0` | Speed pulse frequency |
+| `CH4` (`D3`) | ESP32 `GPIO27` | 1 ms plant update period & jitter |
 
 ## Power & Programming
 - **STM32:** Powered and flashed via ST-Link V2 (`SWDIO`, `SWCLK`, `3.3V`, `GND`).

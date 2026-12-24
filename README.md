@@ -24,30 +24,32 @@ flowchart LR
 
 | Test | Measured Result | Target / Model |
 | :--- | :--- | :--- |
-| **Open-Loop 50% Duty Step** | `1498.1 RPM`, `tau = 0.200 s` | `1500 RPM`, `tau = 0.200 s` |
-| **Closed-Loop Step (`0 → 1500 RPM`)** | `1.45%` overshoot, `1501.0 RPM` SS | Zero SS error, bounded OS |
-| **Load Disturbance (`+600 RPM` @ `1800 RPM`)** | `-130.6 RPM` dip, recovered to `1801.4 RPM` | Full integral recovery |
-| **Logic Analyzer @ `1800 RPM` (2 MHz)** | PWM `1999.79 Hz` (`60.04%`), Pulses `599.86 Hz` | `2000 Hz` (`60.0%`), `600 Hz` |
-| **Real-Time Loop Timing** | ESP32 `1.0002 ms` (`std = 6.79 us`); STM32 `10.00 ms` (`~5 us` exec) | `1.0 ms` plant / `10.0 ms` PI |
+| **Open-Loop 50% Duty Step** | `1498.0 RPM`, `tau = 0.190 s` | `1500 RPM`, `tau = 0.200 s` |
+| **Unsaturated Linear Step (`1500 → 1600 RPM`)** | `7.1%` OS, `1600.5 RPM` SS, `58.3%` max duty | Linear $\zeta \approx 0.85$ PI response |
+| **Load Disturbance (`+600 RPM` @ `1800 RPM`)** | `-134.8 RPM` dip, recovered to `1801.4 RPM` | Full integral recovery |
+| **HIL Fault Injection (Lost Pulses @ `1800 RPM`)** | Latched `MODE_FAULT` in `310 ms`, `0.00%` duty | Safe shutdown (no runaway) |
+| **Logic Analyzer @ `1800 RPM` (2 MHz)** | PWM `1999.79 Hz` (`60.06%`), Pulses `599.95 Hz` | `2000 Hz` (`60.0%`), `600 Hz` |
+| **ESP32 Real-Time Plant Tick (`CH4`)** | `1.0001 ms` (`std = 3.47 us`, `max err = 8.5 us`) | `1.000 ms` periodic step |
 
-### Open-Loop Plant Validation (`0% → 50%` Duty Step)
-![Open-Loop Step](data/open_loop_step.png)
-
-### Closed-Loop Multi-Step Tracking & Anti-Windup
+### Closed-Loop Tracking (Large + Unsaturated `1500 → 1600 RPM` Step)
 ![Closed-Loop Step](data/closed_loop_step.png)
 
 ### Load Disturbance Rejection (`+600 RPM` Step)
 ![Load Disturbance](data/load_disturbance.png)
+
+### HIL Fault Injection (Lost Feedback → Latched `MODE_FAULT`)
+![Fault Injection](data/fault_injection.png)
 
 ### 2 MHz Logic Analyzer Capture (`@ 1800 RPM`)
 ![Logic Analyzer Trace](data/logic_trace.png)
 
 ## Quick Start (Ubuntu 24.04)
 
-### Prerequisites
-- **STM32:** `arm-none-eabi-gcc`, `cmake`, `ninja-build`, `STM32_Programmer_CLI` (or `openocd`), and ST official F1 drivers in `~/STM32Cube/F1_Drivers` (`stm32f1xx-hal-driver`, `cmsis-device-f1`, `cmsis-core`).
-- **ESP32:** Official [ESP-IDF v5.4](https://github.com/espressif/esp-idf) installed at `~/esp/esp-idf`.
-- **Host / Logic Analyzer:** Python 3 (`pyserial`, `numpy`, `matplotlib`) and `sigrok-cli` + `sigrok-firmware-fx2lafw`.
+### Prerequisites (Tested / Pinned Versions)
+- **STM32:** `arm-none-eabi-gcc`, `cmake`, `ninja-build`, `STM32_Programmer_CLI`, and official ST F1 drivers in `~/STM32Cube/F1_Drivers`:
+  - `stm32f1xx-hal-driver` (`a56ee24`), `cmsis-device-f1` (`c8e9a4a`), `cmsis-core` (`1f0cb46` / v6.4.0)
+- **ESP32:** Official ESP-IDF `v5.4` (`67c1de1e`) at `~/esp/esp-idf`
+- **Host / Logic Analyzer:** `pip install -r requirements.txt` and `sigrok-cli` + `sigrok-firmware-fx2lafw`
 
 ### Build, Flash & Run
 ```bash
