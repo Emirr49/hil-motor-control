@@ -25,3 +25,8 @@ All inter-board signals are **3.3 V CMOS** with a **common ground**. Do not conn
 ## Power & Programming
 - **STM32:** Powered and flashed via ST-Link V2 (`SWDIO`, `SWCLK`, `3.3V`, `GND`).
 - **ESP32:** Powered, flashed, and logged via onboard CP2102 USB (`/dev/ttyUSB0`).
+
+## Bench & Pinout Reference
+- Hardware bench photo: [wiring.jpg](wiring.jpg)
+- STM32F103C8T6 pinout: [stm.png](stm.png)
+- ESP-32S pinout: [esp.jpg](esp.jpg)
