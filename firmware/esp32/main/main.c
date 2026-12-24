@@ -33,8 +33,9 @@ static volatile float    sim_rpm       = 0.0f;
 static volatile float    load_rpm      = 0.0f;
 static volatile float    last_duty     = 0.0f;
 static volatile bool     pulse_fault   = false;
-static volatile uint32_t last_pulse_hz = 0;
-static int64_t           last_ledc_us  = 0;
+static volatile uint32_t last_pulse_hz     = 0;
+static int64_t           last_ledc_us      = 0;
+static bool              ledc_first_update = false;
 
 // internal ram, fast.
 static bool IRAM_ATTR pwm_cap_cb(mcpwm_cap_channel_handle_t chan,
@@ -107,27 +108,32 @@ static void pulse_out_set_hz(uint32_t hz, int64_t now_us) {
         if (last_pulse_hz != 0) {
             ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
             ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
-            last_pulse_hz = 0;
-            last_ledc_us  = now_us;
+            last_pulse_hz     = 0;
+            last_ledc_us      = now_us;
+            ledc_first_update = false;
         }
         return;
     }
     if (hz > 1200) hz = 1200;
     if (hz == last_pulse_hz) return;
 
-    /* Rate-limit LEDC frequency changes to >= 1 full pulse period (min 5 ms)
-     * to avoid distorting active pulse periods during fast transients. */
-    uint32_t ref_hz = (last_pulse_hz >= 20) ? last_pulse_hz : 20;
-    int64_t min_interval_us = 1000000LL / (int64_t)ref_hz;
-    if (min_interval_us < 5000) min_interval_us = 5000;
-    if (last_pulse_hz != 0 && (now_us - last_ledc_us) < min_interval_us) {
-        return;
+    /* Don't rate-limit pulse start or the first frequency update after start. */
+    if (last_pulse_hz != 0 && !ledc_first_update) {
+        uint32_t ref_hz = (last_pulse_hz >= 20) ? last_pulse_hz : 20;
+        int64_t min_interval_us = 1000000LL / (int64_t)ref_hz;
+        if (min_interval_us < 5000) min_interval_us = 5000;
+        if ((now_us - last_ledc_us) < min_interval_us) {
+            return;
+        }
     }
 
     ledc_set_freq(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0, hz);
     if (last_pulse_hz == 0) {
         ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 4096);
         ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+        ledc_first_update = true;
+    } else {
+        ledc_first_update = false;
     }
     last_pulse_hz = hz;
     last_ledc_us  = now_us;
