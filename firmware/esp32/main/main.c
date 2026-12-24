@@ -26,6 +26,7 @@ static volatile uint32_t cap_last_pos  = 0;
 static volatile uint32_t cap_period    = 0;
 static volatile uint32_t cap_high      = 0;
 static volatile int64_t  cap_last_us   = 0;
+static volatile bool     cap_pos_valid = false;
 static uint32_t          cap_res_hz    = 80000000;
 
 static portMUX_TYPE      plant_mux     = portMUX_INITIALIZER_UNLOCKED;
@@ -42,14 +43,16 @@ static bool IRAM_ATTR pwm_cap_cb(mcpwm_cap_channel_handle_t chan,
                                  const mcpwm_capture_event_data_t *edata,
                                  void *user_ctx) {
     (void)chan; (void)user_ctx;
+    int64_t now = esp_timer_get_time();
     portENTER_CRITICAL_ISR(&cap_mux);
     if (edata->cap_edge == MCPWM_CAP_EDGE_POS) {
-        if (cap_last_pos != 0) {
+        if (cap_pos_valid && (now - cap_last_us) < 2000) {
             cap_period = edata->cap_value - cap_last_pos;
         }
-        cap_last_pos = edata->cap_value;
-        cap_last_us  = esp_timer_get_time();
-    } else {
+        cap_last_pos  = edata->cap_value;
+        cap_last_us   = now;
+        cap_pos_valid = true;
+    } else if (cap_pos_valid && (now - cap_last_us) < 1000) {
         cap_high = edata->cap_value - cap_last_pos;
     }
     portEXIT_CRITICAL_ISR(&cap_mux);
@@ -148,7 +151,7 @@ static float read_pwm_duty(void) {
     last_us = cap_last_us;
     portEXIT_CRITICAL(&cap_mux);
 
-    if ((esp_timer_get_time() - last_us) > 5000 || per == 0) {
+    if ((esp_timer_get_time() - last_us) > 5000 || per == 0 || hi > per) {
         return gpio_get_level(PIN_PWM_IN) ? 1.0f : 0.0f;
     }
     float d = (float)hi / (float)per;
