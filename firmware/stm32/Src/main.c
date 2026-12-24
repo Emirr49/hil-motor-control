@@ -2,9 +2,12 @@
 #include <stdint.h>
 
 #define PWM_ARR           3599U   /* 72 MHz / 10 / 3600 = 2000 Hz */
-#define IC_TIMEOUT_MS     100U    /* >100 ms without pulse => 0 RPM */
-#define FAULT_STALL_MS    200U    /* >200 ms missing pulses while duty > 5% => MODE_FAULT */
+#define IC_TIMEOUT_MIN_MS 20U     /* Adaptive pulse timeout min (ms) */
+#define IC_TIMEOUT_MAX_MS 120U    /* Adaptive pulse timeout max / no-period default (ms) */
+#define FAULT_LOST_MS     50U     /* Lost pulses after valid speed => MODE_FAULT (ms) */
+#define FAULT_STARTUP_MS  300U    /* Startup >5% duty without valid speed => MODE_FAULT (ms) */
 #define FAULT_DUTY_THRESH 0.05f
+#define DUTY_SLEW_STEP    0.03f   /* Max duty change per 10 ms tick */
 #define CTRL_DT_S         0.01f   /* 10 ms fixed control period */
 
 /* PI gains for K_dc=3000 RPM, tau=0.20s (wn ~ 10 rad/s, zeta ~ 0.85) */
@@ -27,6 +30,7 @@ static volatile uint32_t ic_overflows = 0;
 static volatile uint32_t ic_last_ts   = 0;
 static volatile uint32_t ic_period_us = 0;
 static volatile uint32_t ic_last_ms   = 0;
+static volatile uint8_t  ic_has_edge  = 0;
 static volatile uint32_t ic_hist[3]   = {0, 0, 0};
 static volatile uint8_t  ic_hist_idx  = 0;
 static volatile uint8_t  ic_hist_cnt  = 0;
@@ -180,7 +184,7 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim) {
             ovf++;
         }
         uint32_t ts = (ovf << 16) | ccr;
-        if (ic_last_ts != 0U) {
+        if (ic_has_edge) {
             uint32_t dt = ts - ic_last_ts;
             ic_hist[ic_hist_idx] = dt;
             ic_hist_idx = (uint8_t)((ic_hist_idx + 1U) % 3U);
@@ -191,30 +195,53 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim) {
                 ic_period_us = median3(ic_hist[0], ic_hist[1], ic_hist[2]);
             }
         }
-        ic_last_ts = ts;
-        ic_last_ms = HAL_GetTick();
+        ic_last_ts  = ts;
+        ic_last_ms  = HAL_GetTick();
+        ic_has_edge = 1U;
     }
 }
 
-static float read_speed_rpm(uint8_t *pulse_missing) {
+static float read_speed_rpm(uint8_t *has_valid_speed) {
     HAL_NVIC_DisableIRQ(TIM3_IRQn);
-    uint32_t period = ic_period_us;
-    uint32_t last   = ic_last_ms;
-    uint8_t  stale  = (period == 0U || (HAL_GetTick() - last) > IC_TIMEOUT_MS);
-    if (stale) {
+    uint32_t period   = ic_period_us;
+    uint32_t last     = ic_last_ms;
+    uint8_t  has_edge = ic_has_edge;
+
+    uint32_t timeout_ms = IC_TIMEOUT_MAX_MS;
+    if (period > 0U) {
+        timeout_ms = (period * 5U + 999U) / 1000U;
+        if (timeout_ms < IC_TIMEOUT_MIN_MS) timeout_ms = IC_TIMEOUT_MIN_MS;
+        if (timeout_ms > IC_TIMEOUT_MAX_MS) timeout_ms = IC_TIMEOUT_MAX_MS;
+    }
+
+    if (has_edge && (HAL_GetTick() - last) > timeout_ms) {
         ic_period_us = 0U;
         ic_last_ts   = 0U;
+        ic_has_edge  = 0U;
         ic_hist_cnt  = 0U;
         ic_hist_idx  = 0U;
+        period       = 0U;
     }
     HAL_NVIC_EnableIRQ(TIM3_IRQn);
 
-    if (stale) {
-        if (pulse_missing) *pulse_missing = 1U;
+    if (period == 0U) {
+        if (has_valid_speed) *has_valid_speed = 0U;
         return 0.0f;
     }
-    if (pulse_missing) *pulse_missing = 0U;
+    if (has_valid_speed) *has_valid_speed = 1U;
     return (1000000.0f / (float)period) * 3.0f;
+}
+
+static float slew_limit(float target, float prev) {
+    if (target < 0.0f) target = 0.0f;
+    if (target > 1.0f) target = 1.0f;
+    float hi = prev + DUTY_SLEW_STEP;
+    float lo = prev - DUTY_SLEW_STEP;
+    if (hi > 1.0f) hi = 1.0f;
+    if (lo < 0.0f) lo = 0.0f;
+    if (target > hi) return hi;
+    if (target < lo) return lo;
+    return target;
 }
 
 static void set_pwm_duty(float duty) {
@@ -234,63 +261,114 @@ int main(void) {
     TIM4_ControlTick_Init();
     IWDG_Init();
 
-    float    last_duty  = 0.0f;
-    uint32_t stall_ms   = 0U;
-    uint32_t fault_tick = 0U;
+    float    last_duty        = 0.0f;
+    uint8_t  had_valid_speed  = 0U;
+    uint8_t  fault_latched    = 0U;
+    uint32_t lost_ms          = 0U;
+    uint32_t startup_stall_ms = 0U;
+    uint32_t fault_tick       = 0U;
 
     while (1) {
         if (ctrl_tick) {
             ctrl_tick = 0;
             HAL_IWDG_Refresh(&hiwdg);
 
-            uint8_t pulse_missing = 0U;
-            float meas_rpm = read_speed_rpm(&pulse_missing);
+            uint8_t valid_speed = 0U;
+            float meas_rpm = read_speed_rpm(&valid_speed);
             last_rpm = meas_rpm;
 
-            float duty = 0.0f;
             uint32_t m = mode;
+            if (fault_latched) {
+                if (m == MODE_IDLE) {
+                    fault_latched = 0U;
+                } else {
+                    mode = MODE_FAULT;
+                    m    = MODE_FAULT;
+                }
+            } else if (m == MODE_FAULT) {
+                fault_latched = 1U;
+            }
+
+            float duty = 0.0f;
 
             if (m == MODE_OPEN_LOOP) {
-                duty        = open_duty;
-                pi_integral = 0.0f;
-                stall_ms    = 0U;
+                duty             = slew_limit(open_duty, last_duty);
+                pi_integral      = 0.0f;
+                had_valid_speed  = 0U;
+                lost_ms          = 0U;
+                startup_stall_ms = 0U;
             } else if (m == MODE_CLOSED_LOOP) {
-                /* Latched feedback-loss protection: prevent runaway if pulses drop while driving */
-                if (last_duty > FAULT_DUTY_THRESH && pulse_missing) {
-                    stall_ms += 10U;
-                    if (stall_ms >= FAULT_STALL_MS) {
-                        mode        = MODE_FAULT;
-                        m           = MODE_FAULT;
-                        pi_integral = 0.0f;
-                        duty        = 0.0f;
-                    }
-                } else {
-                    stall_ms = 0U;
-                }
+                if (valid_speed) {
+                    had_valid_speed  = 1U;
+                    lost_ms          = 0U;
+                    startup_stall_ms = 0U;
 
-                if (m == MODE_CLOSED_LOOP) {
                     float err     = ref_rpm - meas_rpm;
                     float u_unsat = PI_KP * err + pi_integral;
-                    duty = u_unsat;
-                    if (duty > 1.0f) duty = 1.0f;
-                    if (duty < 0.0f) duty = 0.0f;
+                    duty = slew_limit(u_unsat, last_duty);
 
-                    /* Clamping anti-windup */
-                    uint8_t sat_hi = (u_unsat > 1.0f) && (err > 0.0f);
-                    uint8_t sat_lo = (u_unsat < 0.0f) && (err < 0.0f);
-                    if (!sat_hi && !sat_lo) {
+                    uint8_t blocked_hi = (u_unsat > duty) && (err > 0.0f);
+                    uint8_t blocked_lo = (u_unsat < duty) && (err < 0.0f);
+                    if (!blocked_hi && !blocked_lo) {
                         pi_integral += PI_KI * CTRL_DT_S * err;
                         if (pi_integral > 1.0f) pi_integral = 1.0f;
                         if (pi_integral < 0.0f) pi_integral = 0.0f;
                     }
+                } else if (had_valid_speed) {
+                    /* Pulses lost after valid speed: hold duty, freeze integrator, fault after 50 ms */
+                    lost_ms += 10U;
+                    if (lost_ms >= FAULT_LOST_MS) {
+                        fault_latched   = 1U;
+                        mode            = MODE_FAULT;
+                        m               = MODE_FAULT;
+                        duty            = 0.0f;
+                        pi_integral     = 0.0f;
+                        had_valid_speed = 0U;
+                    } else {
+                        duty = last_duty;
+                    }
+                } else {
+                    /* Startup with no valid speed yet: run PI with 0 RPM, fault if >5% duty for 300 ms */
+                    if (last_duty > FAULT_DUTY_THRESH) {
+                        startup_stall_ms += 10U;
+                    } else {
+                        startup_stall_ms = 0U;
+                    }
+
+                    if (startup_stall_ms >= FAULT_STARTUP_MS) {
+                        fault_latched = 1U;
+                        mode          = MODE_FAULT;
+                        m             = MODE_FAULT;
+                        duty          = 0.0f;
+                        pi_integral   = 0.0f;
+                    } else {
+                        float err     = ref_rpm; /* meas_rpm = 0 */
+                        float u_unsat = PI_KP * err + pi_integral;
+                        duty = slew_limit(u_unsat, last_duty);
+
+                        uint8_t blocked_hi = (u_unsat > duty) && (err > 0.0f);
+                        uint8_t blocked_lo = (u_unsat < duty) && (err < 0.0f);
+                        if (!blocked_hi && !blocked_lo) {
+                            pi_integral += PI_KI * CTRL_DT_S * err;
+                            if (pi_integral > 1.0f) pi_integral = 1.0f;
+                            if (pi_integral < 0.0f) pi_integral = 0.0f;
+                        }
+                    }
                 }
             } else if (m == MODE_FAULT) {
-                /* Latched safe state: hold PWM at 0% until explicitly reset to MODE_IDLE */
-                duty        = 0.0f;
-                pi_integral = 0.0f;
+                /* Latched safe state: bypass slew limit, force 0% immediately */
+                duty             = 0.0f;
+                pi_integral      = 0.0f;
+                had_valid_speed  = 0U;
+                lost_ms          = 0U;
+                startup_stall_ms = 0U;
             } else {
-                pi_integral = 0.0f;
-                stall_ms    = 0U;
+                /* MODE_IDLE: bypass slew limit, force 0% immediately */
+                duty             = 0.0f;
+                pi_integral      = 0.0f;
+                had_valid_speed  = 0U;
+                lost_ms          = 0U;
+                startup_stall_ms = 0U;
             }
 
             set_pwm_duty(duty);
