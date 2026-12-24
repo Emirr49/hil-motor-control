@@ -3,6 +3,7 @@
 import csv
 import glob
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -44,8 +45,9 @@ def swd_r32(name: str) -> int:
         [CLI, "-c", "port=SWD", "mode=HOTPLUG", "-r32", f"0x{SYMS[name]:08x}", "4"],
         stderr=subprocess.DEVNULL,
     ).decode()
+    clean = re.sub(r"\x1b\[[0-9;]*m", "", out)
     tag = f"0x{SYMS[name]:08X}"
-    for line in out.splitlines():
+    for line in clean.splitlines():
         if tag in line.upper() and ":" in line:
             return int(line.split(":")[-1].strip().split()[0], 16)
     return -1
@@ -75,6 +77,7 @@ def run_sequence(ser, events, total_s, csv_path):
     set_stm_idle()
     time.sleep(0.35)
     ser.reset_input_buffer()
+    ser.readline()  # discard any partial line after flush
 
     t_start = time.time()
     t0_ms = None
@@ -201,11 +204,28 @@ def capture_logic_trace():
     plt.close(fig)
 
 
+def step_metrics(seg, t_step, target, step_size):
+    """Return (overshoot_pct, settle_s, ss_rpm, peak_rpm) for an upward step."""
+    t, rpm = seg[:, 0], seg[:, 3]
+    peak = float(np.max(rpm))
+    os_pct = max(0.0, (peak - target) / step_size * 100.0)
+    ss = float(np.mean(rpm[t > t[-1] - 0.4]))
+    band = max(0.02 * step_size, 5.0)
+    outside = np.where(np.abs(rpm - target) > band)[0]
+    if len(outside) == 0:
+        settle_s = 0.0
+    elif outside[-1] + 1 < len(t):
+        settle_s = float(t[outside[-1] + 1] - t_step)
+    else:
+        settle_s = float("nan")
+    return os_pct, settle_s, ss, peak
+
+
 def main():
     with serial.Serial(PORT, BAUD, timeout=0.05) as ser:
         time.sleep(0.6)
 
-        print("1/5 Open-loop 50% duty step...")
+        print("1/7 Open-loop 50% duty step...")
         ol = run_sequence(ser, [(0.3, 0.0, lambda: set_stm_open(0.50))], 2.0, f"{DATA}/open_loop_step.csv")
         plot_run(ol, "Open-Loop Plant Validation (0% -> 50% Duty Step)", f"{DATA}/open_loop_step.png", show_ref=False, show_ideal_tau=True)
         ss = np.mean(ol[ol[:, 0] > 1.5, 3])
@@ -213,25 +233,35 @@ def main():
         i63 = i0 + np.argmax(ol[i0:, 3] >= 0.632 * ss)
         print(f"    Steady-state={ss:.1f} RPM, measured tau={(ol[i63,0]-ol[i0,0]):.3f} s (model 0.200 s)")
 
-        print("2/5 Closed-loop speed steps (0 -> 1500 -> 1600 [linear] -> 2500 -> 1000 RPM)...")
+        print("2/7 Standstill step 0 -> 100 RPM...")
+        s100 = run_sequence(ser, [(0.3, 100.0, lambda: set_stm_rpm(100.0))], 2.5, f"{DATA}/step_0_100.csv")
+        plot_run(s100, "Standstill Step Response (0 -> 100 RPM)", f"{DATA}/step_0_100.png")
+        os_p, ts, ss_v, pk = step_metrics(s100[s100[:, 0] >= 0.3], 0.3, 100.0, 100.0)
+        print(f"    0->100:   peak={pk:.1f} RPM, OS={os_p:.1f}%, settle={ts:.2f} s, SS={ss_v:.1f} RPM")
+
+        print("3/7 Standstill step 0 -> 300 RPM...")
+        s300 = run_sequence(ser, [(0.3, 300.0, lambda: set_stm_rpm(300.0))], 2.5, f"{DATA}/step_0_300.csv")
+        plot_run(s300, "Standstill Step Response (0 -> 300 RPM)", f"{DATA}/step_0_300.png")
+        os_p, ts, ss_v, pk = step_metrics(s300[s300[:, 0] >= 0.3], 0.3, 300.0, 300.0)
+        print(f"    0->300:   peak={pk:.1f} RPM, OS={os_p:.1f}%, settle={ts:.2f} s, SS={ss_v:.1f} RPM")
+
+        print("4/7 Closed-loop speed steps (0 -> 1500 -> 1600 [linear] -> 2500 -> 1000 RPM)...")
         cl = run_sequence(ser, [
             (0.3, 1500.0, lambda: set_stm_rpm(1500.0)),
-            (1.9, 1600.0, lambda: set_stm_rpm(1600.0)),
-            (3.4, 2500.0, lambda: set_stm_rpm(2500.0)),
-            (5.0, 1000.0, lambda: set_stm_rpm(1000.0)),
-        ], 6.6, f"{DATA}/closed_loop_step.csv")
-        plot_run(cl, "Closed-Loop PI Tracking (Large + Unsaturated 1500->1600 RPM Step)", f"{DATA}/closed_loop_step.png")
-        seg1 = cl[(cl[:, 0] >= 0.3) & (cl[:, 0] < 1.9)]
-        pk1 = np.max(seg1[:, 3])
-        ss1 = np.mean(seg1[seg1[:, 0] > 1.4, 3])
-        seg_lin = cl[(cl[:, 0] >= 1.9) & (cl[:, 0] < 3.4)]
-        pk_lin = np.max(seg_lin[:, 3])
-        ss_lin = np.mean(seg_lin[seg_lin[:, 0] > 2.9, 3])
+            (2.1, 1600.0, lambda: set_stm_rpm(1600.0)),
+            (3.7, 2500.0, lambda: set_stm_rpm(2500.0)),
+            (5.3, 1000.0, lambda: set_stm_rpm(1000.0)),
+        ], 6.9, f"{DATA}/closed_loop_step.csv")
+        plot_run(cl, "Closed-Loop PI Tracking (0->1500 + Linear 1500->1600 RPM Step)", f"{DATA}/closed_loop_step.png")
+        seg1 = cl[(cl[:, 0] >= 0.3) & (cl[:, 0] < 2.1)]
+        os1, ts1, ss1, pk1 = step_metrics(seg1, 0.3, 1500.0, 1500.0)
+        seg_lin = cl[(cl[:, 0] >= 2.1) & (cl[:, 0] < 3.7)]
+        os_l, ts_l, ss_l, pk_l = step_metrics(seg_lin, 2.1, 1600.0, 100.0)
         max_duty_lin = np.max(seg_lin[:, 2])
-        print(f"    Step 0->1500:    peak={pk1:.1f} RPM (OS={(pk1-1500)/15:.2f}%), SS={ss1:.1f} RPM")
-        print(f"    Step 1500->1600: peak={pk_lin:.1f} RPM (OS={(pk_lin-1600):.1f} RPM = {(pk_lin-1600):.1f}%), SS={ss_lin:.1f} RPM, max_duty={max_duty_lin:.1f}% (unsaturated)")
+        print(f"    0->1500:    peak={pk1:.1f} RPM, OS={os1:.2f}%, settle={ts1:.2f} s, SS={ss1:.1f} RPM")
+        print(f"    1500->1600: peak={pk_l:.1f} RPM, OS={os_l:.1f}%, settle={ts_l:.2f} s, SS={ss_l:.1f} RPM, max_duty={max_duty_lin:.1f}%")
 
-        print("3/5 Load disturbance rejection (1800 RPM, +600 RPM load)...")
+        print("5/7 Load disturbance rejection (1800 RPM, +600 RPM load)...")
         ld = run_sequence(ser, [
             (0.2, 1800.0, lambda: set_stm_rpm(1800.0)),
             (1.8, 1800.0, lambda: ser.write(b"load 600\n")),
@@ -240,27 +270,30 @@ def main():
         plot_run(ld, "Closed-Loop Load Disturbance Rejection (1800 RPM, +600 RPM Load Step)", f"{DATA}/load_disturbance.png")
         dist = ld[(ld[:, 0] >= 1.8) & (ld[:, 0] < 3.6)]
         dip = np.min(dist[:, 3])
-        ss_l = np.mean(dist[dist[:, 0] > 3.0, 3])
-        print(f"    +600 RPM load: min dip={dip:.1f} RPM (-{1800-dip:.1f} RPM), recovered SS={ss_l:.1f} RPM")
+        ss_ld = np.mean(dist[dist[:, 0] > 3.0, 3])
+        print(f"    +600 RPM load: min dip={dip:.1f} RPM (-{1800-dip:.1f} RPM), recovered SS={ss_ld:.1f} RPM")
 
-        print("4/5 Fault injection: cut speed pulses @ 1800 RPM (expect latched MODE_FAULT -> 0% duty)...")
+        print("6/7 Fault injection: cut speed pulses @ 1800 RPM (expect hold -> latched MODE_FAULT)...")
         latched_mode = [-1]
         def check_fault_latch():
             latched_mode[0] = swd_r32("mode")
+            # Verify direct SWD write from FAULT -> CLOSED_LOOP is rejected
+            swd_w32("mode", 2)
             ser.write(b"fault 0\n")
         fl = run_sequence(ser, [
             (0.2, 1800.0, lambda: set_stm_rpm(1800.0)),
             (1.5, 1800.0, lambda: ser.write(b"fault 1\n")),
             (2.8, 1800.0, check_fault_latch),
         ], 3.8, f"{DATA}/fault_injection.csv")
-        plot_run(fl, "HIL Fault Injection: Lost Feedback -> Latched MODE_FAULT (0% Duty)", f"{DATA}/fault_injection.png", show_fault=True)
+        plot_run(fl, "HIL Fault Injection: Lost Feedback -> Hold -> Latched MODE_FAULT", f"{DATA}/fault_injection.png", show_fault=True)
         post_flt = fl[fl[:, 0] >= 1.5]
         zero_idx = np.argmax(post_flt[:, 2] < 1.0)
         trip_ms = (post_flt[zero_idx, 0] - post_flt[0, 0]) * 1000.0
+        max_after_cut = float(np.max(post_flt[:, 3]))
         end_duty = np.mean(fl[fl[:, 0] > 3.0, 2])
-        print(f"    Trip time={trip_ms:.0f} ms, STM32 mode={latched_mode[0]} (3=MODE_FAULT), post-restore duty={end_duty:.2f}% (latched)")
+        print(f"    Trip time={trip_ms:.0f} ms, max speed after cut={max_after_cut:.1f} RPM, mode={latched_mode[0]}, post-restore duty={end_duty:.2f}%")
 
-    print("5/5 Logic analyzer 2 MHz capture...")
+    print("7/7 Logic analyzer 2 MHz capture...")
     capture_logic_trace()
     print("\nAll plots and CSVs saved in data/!")
 
