@@ -14,7 +14,6 @@
 #define PIN_PWM_IN     GPIO_NUM_25
 #define PIN_PULSE_OUT  GPIO_NUM_26
 #define PIN_DBG_TICK   GPIO_NUM_27
-#define PIN_CMD_TX     GPIO_NUM_17
 
 /* First-order DC motor plant parameters (Tp = 1 ms) */
 #define PLANT_K_DC     3000.0f      /* RPM at 100% duty */
@@ -33,8 +32,9 @@ static portMUX_TYPE      plant_mux     = portMUX_INITIALIZER_UNLOCKED;
 static volatile float    sim_rpm       = 0.0f;
 static volatile float    load_rpm      = 0.0f;
 static volatile float    last_duty     = 0.0f;
-static volatile float    ref_rpm       = 0.0f;
+static volatile bool     pulse_fault   = false;
 static volatile uint32_t last_pulse_hz = 0;
+static int64_t           last_ledc_us  = 0;
 
 // internal ram, fast.
 static bool IRAM_ATTR pwm_cap_cb(mcpwm_cap_channel_handle_t chan,
@@ -102,24 +102,35 @@ static void pulse_out_init(void) {
     ESP_ERROR_CHECK(ledc_channel_config(&ch));
 }
 
-static void pulse_out_set_hz(uint32_t hz) {
+static void pulse_out_set_hz(uint32_t hz, int64_t now_us) {
     if (hz < 10) {
         if (last_pulse_hz != 0) {
             ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
             ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
             last_pulse_hz = 0;
+            last_ledc_us  = now_us;
         }
         return;
     }
     if (hz > 1200) hz = 1200;
-    if (hz != last_pulse_hz) {
-        ledc_set_freq(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0, hz);
-        if (last_pulse_hz == 0) {
-            ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 4096);
-            ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
-        }
-        last_pulse_hz = hz;
+    if (hz == last_pulse_hz) return;
+
+    /* Rate-limit LEDC frequency changes to >= 1 full pulse period (min 5 ms)
+     * to avoid distorting active pulse periods during fast transients. */
+    uint32_t ref_hz = (last_pulse_hz >= 20) ? last_pulse_hz : 20;
+    int64_t min_interval_us = 1000000LL / (int64_t)ref_hz;
+    if (min_interval_us < 5000) min_interval_us = 5000;
+    if (last_pulse_hz != 0 && (now_us - last_ledc_us) < min_interval_us) {
+        return;
     }
+
+    ledc_set_freq(LEDC_LOW_SPEED_MODE, LEDC_TIMER_0, hz);
+    if (last_pulse_hz == 0) {
+        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 4096);
+        ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    }
+    last_pulse_hz = hz;
+    last_ledc_us  = now_us;
 }
 
 static float read_pwm_duty(void) {
@@ -144,24 +155,27 @@ static void plant_step_cb(void *arg) {
     (void)arg;
     gpio_set_level(PIN_DBG_TICK, 1);
 
+    int64_t now_us = esp_timer_get_time();
     float u = read_pwm_duty();
     float w, d_l;
+    bool fault;
     portENTER_CRITICAL(&plant_mux);
-    w   = sim_rpm;
-    d_l = load_rpm;
-    w   = PLANT_A * w + PLANT_B * (PLANT_K_DC * u - d_l);
+    w     = sim_rpm;
+    d_l   = load_rpm;
+    fault = pulse_fault;
+    w     = PLANT_A * w + PLANT_B * (PLANT_K_DC * u - d_l);
     if (w < 0.0f) w = 0.0f;
     sim_rpm   = w;
     last_duty = u;
     portEXIT_CRITICAL(&plant_mux);
 
-    uint32_t hz = (uint32_t)lroundf(w / 3.0f);
-    pulse_out_set_hz(hz);
+    uint32_t hz = fault ? 0U : (uint32_t)lroundf(w / 3.0f);
+    pulse_out_set_hz(hz, now_us);
 
     gpio_set_level(PIN_DBG_TICK, 0);
 }
 
-static void uarts_init(void) {
+static void uart0_init(void) {
     uart_config_t cfg = {
         .baud_rate  = 115200,
         .data_bits  = UART_DATA_8_BITS,
@@ -170,51 +184,27 @@ static void uarts_init(void) {
         .flow_ctrl  = UART_HW_FLOWCTRL_DISABLE,
         .source_clk = UART_SCLK_DEFAULT,
     };
-    /* UART0: PC console/telemetry */
     ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 512, 0, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(UART_NUM_0, &cfg));
-
-    /* UART2: Setpoint command TX -> STM32 PA10 (USART1_RX) */
-    ESP_ERROR_CHECK(uart_driver_install(UART_NUM_2, 256, 0, 0, NULL, 0));
-    ESP_ERROR_CHECK(uart_param_config(UART_NUM_2, &cfg));
-    ESP_ERROR_CHECK(uart_set_pin(UART_NUM_2, PIN_CMD_TX, UART_PIN_NO_CHANGE,
-                                 UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
-}
-
-static void send_stm_cmd(const char *cmd) {
-    uart_write_bytes(UART_NUM_2, cmd, strlen(cmd));
 }
 
 static void handle_pc_line(const char *line) {
     float val = 0.0f;
-    char buf[32];
-    if (sscanf(line, "rpm %f", &val) == 1) {
-        if (val < 0.0f) val = 0.0f;
-        if (val > 3000.0f) val = 3000.0f;
-        ref_rpm = val;
-        snprintf(buf, sizeof(buf), "R:%.1f\n", val);
-        send_stm_cmd(buf);
-    } else if (sscanf(line, "duty %f", &val) == 1) {
-        if (val < 0.0f) val = 0.0f;
-        if (val > 100.0f) val = 100.0f;
-        ref_rpm = -1.0f;
-        snprintf(buf, sizeof(buf), "D:%.2f\n", val);
-        send_stm_cmd(buf);
-    } else if (sscanf(line, "load %f", &val) == 1) {
+    int ival  = 0;
+    if (sscanf(line, "load %f", &val) == 1) {
         if (val < 0.0f) val = 0.0f;
         portENTER_CRITICAL(&plant_mux);
         load_rpm = val;
         portEXIT_CRITICAL(&plant_mux);
-    } else if (strncmp(line, "stop", 4) == 0) {
-        ref_rpm = 0.0f;
+    } else if (sscanf(line, "fault %d", &ival) == 1) {
         portENTER_CRITICAL(&plant_mux);
-        load_rpm = 0.0f;
+        pulse_fault = (ival != 0);
         portEXIT_CRITICAL(&plant_mux);
-        send_stm_cmd("S\n");
     } else if (strncmp(line, "reset", 5) == 0) {
         portENTER_CRITICAL(&plant_mux);
-        sim_rpm  = 0.0f;
-        load_rpm = 0.0f;
+        sim_rpm     = 0.0f;
+        load_rpm    = 0.0f;
+        pulse_fault = false;
         portEXIT_CRITICAL(&plant_mux);
     }
 }
@@ -226,7 +216,7 @@ void app_main(void) {
     };
     ESP_ERROR_CHECK(gpio_config(&dbg));
 
-    uarts_init();
+    uart0_init();
     pwm_capture_init();
     pulse_out_init();
 
@@ -238,7 +228,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_timer_create(&pt_args, &plant_timer));
     ESP_ERROR_CHECK(esp_timer_start_periodic(plant_timer, 1000)); /* 1 ms */
 
-    const char *hdr = "t_ms,ref_rpm,pwm_duty,sim_rpm,load_rpm,pulse_hz\n";
+    const char *hdr = "t_ms,fault,pwm_duty,sim_rpm,load_rpm,pulse_hz\n";
     uart_write_bytes(UART_NUM_0, hdr, strlen(hdr));
 
     char rx_buf[64];
@@ -263,18 +253,19 @@ void app_main(void) {
         int64_t now = esp_timer_get_time();
         if (now >= next_tx) {
             next_tx += 10000; /* 10 ms = 100 Hz telemetry */
-            float w, d, dl, r;
+            float w, d, dl;
+            bool flt;
             uint32_t hz;
             portENTER_CRITICAL(&plant_mux);
-            w  = sim_rpm;
-            d  = last_duty;
-            dl = load_rpm;
+            w   = sim_rpm;
+            d   = last_duty;
+            dl  = load_rpm;
+            flt = pulse_fault;
             portEXIT_CRITICAL(&plant_mux);
-            r  = ref_rpm;
             hz = last_pulse_hz;
 
-            int n = snprintf(tx_line, sizeof(tx_line), "%lld,%.1f,%.4f,%.1f,%.1f,%lu\n",
-                             (long long)(now / 1000), r, d, w, dl, (unsigned long)hz);
+            int n = snprintf(tx_line, sizeof(tx_line), "%lld,%d,%.4f,%.1f,%.1f,%lu\n",
+                             (long long)(now / 1000), flt ? 1 : 0, d, w, dl, (unsigned long)hz);
             uart_write_bytes(UART_NUM_0, tx_line, n);
         }
         vTaskDelay(1); /* 1 FreeRTOS tick (10 ms) — feeds IDLE task WDT */
