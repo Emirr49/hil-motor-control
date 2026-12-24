@@ -31,18 +31,18 @@ $$u_{\text{unsat}}[n] = K_p e[n] + I[n], \qquad u[n] = \operatorname{clip}(u_{\t
 - **Setpoint & Telemetry:** Setpoints are written live to STM32 RAM over ST-Link SWD (XCP-style calibration; setpoints are logged after SWD writes complete), while ESP32 streams 100 Hz CSV telemetry and accepts `load`/`fault` commands over `/dev/ttyUSB0`.
 
 ## 4. Measured Validation Results
-- **Open-loop `0 → 50%` duty (`data/open_loop_step.png`):** Steady state `1497.1 RPM`, effective 63.2% time `0.260 s` (includes the `170 ms` `0.03/10 ms` duty slew ramp).
+- **Open-loop `0 → 50%` duty (`data/open_loop_step.png`):** Steady state `1497.2 RPM`, effective 63.2% time `0.260 s` (includes the `170 ms` `0.03/10 ms` duty slew ramp).
 - **Standstill steps (`data/step_0_100.png`, `data/step_0_300.png`, `data/closed_loop_step.png`):**
-  - `0 → 100 RPM`: `149.6%` OS (`249.6 RPM` peak), `1.80 s` settle, `100.2 RPM` SS.
-  - `0 → 300 RPM`: `42.9%` OS (`428.8 RPM` peak), `0.61 s` settle, `300.8 RPM` SS.
-  - `0 → 1500 RPM`: `0.64%` OS (`1509.6 RPM` peak), `0.52 s` settle, `1500.8 RPM` SS.
-- **Unsaturated linear step (`1500 → 1600 RPM`, `data/closed_loop_step.png`):** `5.2%` OS (`1605.2 RPM` peak), `0.34 s` settle, `1600.5 RPM` SS, `57.3%` peak duty (validates $\zeta \approx 0.85$ PI tuning without saturation).
-- **Load disturbance (`data/load_disturbance.png`):** `+600 RPM` load at `1800 RPM` dipped to `1665.1 RPM` (`-134.9 RPM`), duty ramped `60% → 80%`, recovered to `1801.4 RPM`.
-- **Pulse-cut fault injection (`data/fault_injection.png`):** Cutting speed pulses at `1800 RPM` held duty steady (max speed after cut `1801.8 RPM`, zero runaway), tripped latched `MODE_FAULT` in `80 ms` (`20 ms` adaptive timeout + `50 ms` hold + tick), cut PWM to `0.00%`, and rejected a direct SWD write to `MODE_CLOSED_LOOP` (`0.00%` duty after restoring pulses).
-- **Logic analyzer (`data/logic_trace.png`, 2 MHz):** PWM `1999.80 Hz` (`60.04%` duty), speed pulses `599.96 Hz`, ESP32 1 ms plant step period `1.0002 ms` ($\sigma = 1.78\text{ }\mu\text{s}$, max error `4.5 us`).
+  - `0 → 100 RPM`: `101.8%` OS (`201.8 RPM` peak), `1.74 s` settle, `99.4 RPM` SS.
+  - `0 → 300 RPM`: `80.7%` OS (`542.2 RPM` peak), `0.69 s` settle, `300.8 RPM` SS.
+  - `0 → 1500 RPM`: `0.60%` OS (`1509.0 RPM` peak), `0.54 s` settle, `1500.8 RPM` SS.
+- **Unsaturated linear step (`1500 → 1600 RPM`, `data/closed_loop_step.png`):** `5.3%` OS (`1605.3 RPM` peak), `0.35 s` settle, `1600.4 RPM` SS, `57.4%` peak duty (validates $\zeta \approx 0.85$ PI tuning without saturation).
+- **Load disturbance (`data/load_disturbance.png`):** `+600 RPM` load at `1800 RPM` dipped to `1666.3 RPM` (`-133.7 RPM`), duty ramped `60% → 80%`, recovered to `1801.4 RPM`.
+- **Pulse-cut fault injection (`data/fault_injection.png`):** Cutting speed pulses at `1800 RPM` held duty steady (max speed after cut `1801.4 RPM`, zero runaway), tripped latched `MODE_FAULT` in `80 ms` (`20 ms` adaptive timeout + `50 ms` hold + tick), cut PWM to `0.00%`, and rejected a direct SWD write to `MODE_CLOSED_LOOP` (`0.00%` duty after restoring pulses).
+- **Logic analyzer (`data/logic_trace.png`, 2 MHz):** PWM `1999.80 Hz` (`60.03%` duty), speed pulses `599.98 Hz`, ESP32 1 ms plant step period `1.0002 ms` ($\sigma = 1.79\text{ }\mu\text{s}$, max error `4.5 us`).
 
 ## 5. Limitations
-- **Low-speed startup overshoot:** Below `30 RPM` (`10 Hz`) ESP32 outputs no pulses, and STM32 requires two rising edges to measure its first period (~`100 ms` blind startup window). Combined with 3-sample median-filter lag at low pulse rates (`33 Hz` at `100 RPM`), low-speed standstill steps (`0 → 100`, `0 → 300 RPM`) exhibit significant startup overshoot (`149.6%` and `42.9%`).
+- **Low-speed startup overshoot:** Below `30 RPM` (`10 Hz`) ESP32 outputs no pulses, and STM32 requires two rising edges to measure its first period (~`100 ms` blind startup window). Combined with 3-sample median-filter lag at low pulse rates (`33 Hz` at `100 RPM`), low-speed standstill steps (`0 → 100`, `0 → 300 RPM`) exhibit startup overshoot (`101.8%` and `80.7%`).
 - **Unidirectional plant:** Single-channel pulse interface models $\omega \ge 0$ only (no reverse rotation or quadrature direction).
 - **Pulse frequency quantization:** Integer Hz LEDC updates ($f = \operatorname{round}(\omega/3)$) introduce a ±1.5 RPM sensor deadband.
 - **SWD setpoint injection:** Used instead of UART RX because several Blue Pill header pins were unsoldered; the physical closed loop remains 100% hardware PWM/pulses.

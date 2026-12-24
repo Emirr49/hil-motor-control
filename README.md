@@ -24,15 +24,15 @@ flowchart LR
 
 | Test | Measured Result | Target / Model |
 | :--- | :--- | :--- |
-| **Open-Loop `0 → 50%` Duty (slew-limited)** | `1497.1 RPM`, `tau = 0.260 s` (incl. `170 ms` ramp) | `1500 RPM`, plant `tau = 0.200 s` |
-| **Standstill `0 → 100 RPM`** | `149.6%` OS, `1.80 s` settle, `100.2 RPM` SS | Low-speed startup (pulse-period lag) |
-| **Standstill `0 → 300 RPM`** | `42.9%` OS, `0.61 s` settle, `300.8 RPM` SS | Startup from 0 RPM |
-| **Standstill `0 → 1500 RPM`** | `0.64%` OS, `0.52 s` settle, `1500.8 RPM` SS | Slew-limited ramp + anti-windup |
-| **Unsaturated Linear (`1500 → 1600 RPM`)** | `5.2%` OS, `0.34 s` settle, `1600.5 RPM` SS, `57.3%` max duty | Linear $\zeta \approx 0.85$ PI response |
-| **Load Disturbance (`+600 RPM` @ `1800 RPM`)** | `-134.9 RPM` dip, recovered to `1801.4 RPM` | Full integral recovery |
-| **Pulse-Cut Fault @ `1800 RPM`** | `80 ms` trip, `1801.8 RPM` max speed, `0.00%` latched duty | Hold → safe shutdown (no runaway) |
-| **Logic Analyzer @ `1800 RPM` (2 MHz)** | PWM `1999.80 Hz` (`60.04%`), Pulses `599.96 Hz` | `2000 Hz` (`60.0%`), `600 Hz` |
-| **ESP32 Real-Time Plant Tick (`CH4`)** | `1.0002 ms` (`std = 1.78 us`, `max err = 4.5 us`) | `1.000 ms` periodic step |
+| **Open-Loop `0 → 50%` Duty (slew-limited)** | `1497.2 RPM`, `tau = 0.260 s` (incl. `170 ms` ramp) | `1500 RPM`, plant `tau = 0.200 s` |
+| **Standstill `0 → 100 RPM`** | `101.8%` OS, `1.74 s` settle, `99.4 RPM` SS | Low-speed startup (pulse-period lag) |
+| **Standstill `0 → 300 RPM`** | `80.7%` OS, `0.69 s` settle, `300.8 RPM` SS | Startup from 0 RPM |
+| **Standstill `0 → 1500 RPM`** | `0.60%` OS, `0.54 s` settle, `1500.8 RPM` SS | Slew-limited ramp + anti-windup |
+| **Unsaturated Linear (`1500 → 1600 RPM`)** | `5.3%` OS, `0.35 s` settle, `1600.4 RPM` SS, `57.4%` max duty | Linear $\zeta \approx 0.85$ PI response |
+| **Load Disturbance (`+600 RPM` @ `1800 RPM`)** | `-133.7 RPM` dip, recovered to `1801.4 RPM` | Full integral recovery |
+| **Pulse-Cut Fault @ `1800 RPM`** | `80 ms` trip, `1801.4 RPM` max speed, `0.00%` latched duty | Hold → safe shutdown (no runaway) |
+| **Logic Analyzer @ `1800 RPM` (2 MHz)** | PWM `1999.80 Hz` (`60.03%`), Pulses `599.98 Hz` | `2000 Hz` (`60.0%`), `600 Hz` |
+| **ESP32 Real-Time Plant Tick (`CH4`)** | `1.0002 ms` (`std = 1.79 us`, `max err = 4.5 us`) | `1.000 ms` periodic step |
 
 ### Closed-Loop Tracking (Large + Unsaturated `1500 → 1600 RPM` Step)
 ![Closed-Loop Step](data/closed_loop_step.png)
