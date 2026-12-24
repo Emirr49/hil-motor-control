@@ -9,7 +9,7 @@
 #define HAL_PWR_MODULE_ENABLED
 #define HAL_RCC_MODULE_ENABLED
 #define HAL_TIM_MODULE_ENABLED
-#define HAL_UART_MODULE_ENABLED
+#define HAL_IWDG_MODULE_ENABLED
 
 #define HSE_VALUE             8000000U
 #define HSE_STARTUP_TIMEOUT   100U
@@ -29,7 +29,7 @@
 #include "stm32f1xx_hal_flash.h"
 #include "stm32f1xx_hal_pwr.h"
 #include "stm32f1xx_hal_tim.h"
-#include "stm32f1xx_hal_uart.h"
+#include "stm32f1xx_hal_iwdg.h"
 
 #define assert_param(expr) ((void)0U)
 #endif

@@ -33,7 +33,7 @@ add_executable(stm32_hil.elf
     ${HAL}/Src/stm32f1xx_hal_pwr.c
     ${HAL}/Src/stm32f1xx_hal_tim.c
     ${HAL}/Src/stm32f1xx_hal_tim_ex.c
-    ${HAL}/Src/stm32f1xx_hal_uart.c
+    ${HAL}/Src/stm32f1xx_hal_iwdg.c
 )
 
 target_compile_definitions(stm32_hil.elf PRIVATE STM32F103xB USE_HAL_DRIVER)
