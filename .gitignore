@@ -1,0 +1,8 @@
+build/
+firmware/stm32/build/
+firmware/esp32/build/
+firmware/esp32/sdkconfig
+firmware/esp32/sdkconfig.old
+__pycache__/
+*.pyc
+.venv/
